@@ -12,6 +12,7 @@ import fi.metatavu.keycloak.scim.server.metadata.UserAttributes;
 import fi.metatavu.keycloak.scim.server.model.User;
 import fi.metatavu.keycloak.scim.server.patch.UnsupportedPatchOperation;
 import fi.metatavu.keycloak.scim.server.users.ScimManagedUsers;
+import fi.metatavu.keycloak.scim.server.users.ScimUserAdoption;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.core.Response;
@@ -41,6 +42,21 @@ public class RealmScimServer extends AbstractScimServer<RealmScimContext> {
             return ScimErrors.invalidValue("Missing userName");
         }
 
+        // Only the configured identity provider is trusted to vouch for an account. Without an alias, a
+        // realm with an untrusted provider (social login, self-registration) would let anyone pre-create
+        // an account that SCIM then hands to the provisioned user, so adoption fails closed.
+        String identityProviderAlias = scimContext.getConfig().getIdentityProviderAlias();
+        UserModel adoptable = isBlank(identityProviderAlias) ? null : findAdoptableUser(
+            scimContext,
+            createRequest,
+            identityProviderAlias::equals,
+            user -> true
+        );
+
+        if (adoptable != null) {
+            return adoptUser(scimContext, adoptable, createRequest);
+        }
+
         Response conflict = validateCreateUserConflicts(scimContext, createRequest);
         if (conflict != null) {
             return conflict;
@@ -50,6 +66,30 @@ public class RealmScimServer extends AbstractScimServer<RealmScimContext> {
 
         return executeUserOperation(() -> {
             User user = usersController.createUser(scimContext, userAttributes, createRequest);
+            URI location = UriBuilder.fromPath("v2/Users/{id}").build(user.getId());
+            return Response.created(location).entity(user).build();
+        });
+    }
+
+    /**
+     * Adopts an existing user created by an identity provider login: applies the create request
+     * as an update, grants the scim-managed role and answers as a create would.
+     *
+     * @param scimContext SCIM context
+     * @param adoptable user to adopt
+     * @param createRequest create user request
+     * @return 201 response with the adopted user
+     */
+    private Response adoptUser(RealmScimContext scimContext, UserModel adoptable, User createRequest) {
+        UserAttributes userAttributes = metadataController.getUserAttributes(scimContext);
+
+        return executeUserOperation(() -> {
+            User user = usersController.updateUser(scimContext, userAttributes, adoptable, createRequest);
+            ScimUserAdoption.completeAdoption(
+                scimContext.getRealm(),
+                adoptable,
+                createRequest.getEmails() != null && !createRequest.getEmails().isEmpty()
+            );
             URI location = UriBuilder.fromPath("v2/Users/{id}").build(user.getId());
             return Response.created(location).entity(user).build();
         });

@@ -8,10 +8,13 @@ import fi.metatavu.keycloak.scim.server.groups.GroupsController;
 import fi.metatavu.keycloak.scim.server.metadata.MetadataController;
 import fi.metatavu.keycloak.scim.server.model.User;
 import fi.metatavu.keycloak.scim.server.patch.UnsupportedPatchOperation;
+import fi.metatavu.keycloak.scim.server.users.ScimUserAdoption;
 import fi.metatavu.keycloak.scim.server.users.UnsupportedUserPath;
 import fi.metatavu.keycloak.scim.server.users.UserProfileValidationException;
 import fi.metatavu.keycloak.scim.server.users.UsersController;
 import java.util.Base64;
+import java.util.Optional;
+import java.util.function.Predicate;
 import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.ws.rs.ForbiddenException;
@@ -240,6 +243,55 @@ public abstract class AbstractScimServer <T extends ScimContext> implements Scim
      */
     protected boolean isBlank(String str) {
         return str == null || str.isBlank();
+    }
+
+    /**
+     * Finds the existing user that a create request may adopt instead of failing with 409.
+     *
+     * Only applies when the adopt-federated-users setting is enabled. The request must clash with
+     * exactly one user (by username and/or email), and that user must be in scope, not yet managed
+     * by SCIM, and linked to a qualifying identity provider.
+     *
+     * @param scimContext SCIM context
+     * @param createRequest create user request
+     * @param qualifyingAlias predicate selecting the identity provider aliases that qualify
+     * @param inScope predicate selecting the users this SCIM endpoint may adopt
+     * @return user to adopt, or null when the create should proceed as usual
+     */
+    protected UserModel findAdoptableUser(
+        T scimContext,
+        User createRequest,
+        Predicate<String> qualifyingAlias,
+        Predicate<UserModel> inScope
+    ) {
+        if (!scimContext.getConfig().getAdoptFederatedUsers()) {
+            return null;
+        }
+
+        RealmModel realm = scimContext.getRealm();
+        KeycloakSession session = scimContext.getSession();
+
+        UserModel byUsername = session.users().getUserByUsername(realm, createRequest.getUserName());
+        String requestedEmail = createRequest.getEmails() != null && !createRequest.getEmails().isEmpty()
+            ? createRequest.getEmails().getFirst().getValue()
+            : null;
+        UserModel byEmail = requestedEmail != null && !realm.isDuplicateEmailsAllowed()
+            ? session.users().getUserByEmail(realm, requestedEmail)
+            : null;
+
+        UserModel candidate = ScimUserAdoption.singleConflict(byUsername, byEmail);
+        if (candidate == null || !inScope.test(candidate)) {
+            return null;
+        }
+
+        Optional<String> link = ScimUserAdoption.findQualifyingLink(scimContext, candidate, qualifyingAlias);
+        if (link.isEmpty()) {
+            return null;
+        }
+
+        logger.infof("Adopting user %s created by identity provider %s login for SCIM create of %s",
+            candidate.getId(), link.get(), createRequest.getUserName());
+        return candidate;
     }
 
     /**

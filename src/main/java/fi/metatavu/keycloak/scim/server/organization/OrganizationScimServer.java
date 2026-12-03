@@ -10,12 +10,14 @@ import fi.metatavu.keycloak.scim.server.model.Group;
 import fi.metatavu.keycloak.scim.server.model.PatchRequest;
 import fi.metatavu.keycloak.scim.server.model.User;
 import fi.metatavu.keycloak.scim.server.users.ScimManagedUsers;
+import fi.metatavu.keycloak.scim.server.users.ScimUserAdoption;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import org.keycloak.models.*;
 
 import java.net.URI;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * SCIM server implementation for organizations
@@ -43,6 +45,18 @@ public abstract class OrganizationScimServer extends AbstractScimServer<Organiza
             return ScimErrors.invalidValue("Invalid email format for userName");
         }
 
+        Set<String> organizationIdentityProviders = scimContext.getIdentityProviderAliases();
+        UserModel adoptable = findAdoptableUser(
+            scimContext,
+            createRequest,
+            organizationIdentityProviders::contains,
+            scimContext::isMember
+        );
+
+        if (adoptable != null) {
+            return adoptUser(scimContext, adoptable, createRequest);
+        }
+
         Response conflict = validateCreateUserConflicts(scimContext, createRequest);
         if (conflict != null) {
             return conflict;
@@ -52,6 +66,31 @@ public abstract class OrganizationScimServer extends AbstractScimServer<Organiza
 
         return executeUserOperation(() -> {
             User user = organizationUserController.createOrganizationUser(scimContext, userAttributes, createRequest);
+            URI location = scimContext.getServerBaseUri().resolve(String.format("v2/Users/%s", user.getId()));
+            return Response.created(location).entity(user).build();
+        });
+    }
+
+    /**
+     * Adopts an existing organization member created by an organization identity provider login:
+     * applies the create request as an update, grants the scim-managed role and answers as a
+     * create would.
+     *
+     * @param scimContext SCIM context
+     * @param adoptable member to adopt
+     * @param createRequest create user request
+     * @return 201 response with the adopted user
+     */
+    private Response adoptUser(OrganizationScimContext scimContext, UserModel adoptable, User createRequest) {
+        UserAttributes userAttributes = metadataController.getUserAttributes(scimContext);
+
+        return executeUserOperation(() -> {
+            User user = organizationUserController.updateOrganizationUser(scimContext, userAttributes, adoptable, createRequest);
+            ScimUserAdoption.completeAdoption(
+                scimContext.getRealm(),
+                adoptable,
+                createRequest.getEmails() != null && !createRequest.getEmails().isEmpty()
+            );
             URI location = scimContext.getServerBaseUri().resolve(String.format("v2/Users/%s", user.getId()));
             return Response.created(location).entity(user).build();
         });

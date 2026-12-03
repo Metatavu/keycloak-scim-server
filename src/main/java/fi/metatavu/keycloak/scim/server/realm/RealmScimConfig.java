@@ -28,6 +28,7 @@ public class RealmScimConfig implements ScimConfig {
     public static final String SCIM_BASIC_AUTH_USERNAME = "scim.basic.auth.username";
     public static final String SCIM_BASIC_AUTH_PASSWORD = "scim.basic.auth.password";
     public static final String SCIM_MANAGE_ALL_USERS = "scim.manage.all.users";
+    public static final String SCIM_ADOPT_FEDERATED_USERS = "scim.adopt.federated.users";
     private final Config config;
     private final RealmModel realm;
 
@@ -177,6 +178,17 @@ public class RealmScimConfig implements ScimConfig {
         return readRealmAttribute(SCIM_MANAGE_ALL_USERS)
             .map(Boolean::parseBoolean)
             .or(() -> config.getOptionalValue(SCIM_MANAGE_ALL_USERS, Boolean.class))
+            .orElse(false);
+    }
+
+    /**
+     * Returns whether a SCIM create adopts a user created by an identity provider login.
+     */
+    @Override
+    public boolean getAdoptFederatedUsers() {
+        return readRealmAttribute(SCIM_ADOPT_FEDERATED_USERS)
+            .map(Boolean::parseBoolean)
+            .or(() -> config.getOptionalValue(SCIM_ADOPT_FEDERATED_USERS, Boolean.class))
             .orElse(false);
     }
 

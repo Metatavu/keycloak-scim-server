@@ -43,9 +43,22 @@ This project provides a **SCIM 2.0-compliant extension** for [Keycloak](https://
 | 1.8.0 | 26.6.x (tested: 26.6.3) | Stable |
 | 1.9.0 | 26.6.x (tested: 26.6.3) | Stable |
 | 1.9.1 | 26.8.x (tested: 26.8.2) | Stable |
-| 1.9.2 | 26.8.x (tested: 26.8.2) | In development |
+| 1.9.2 | 26.8.x (tested: 26.8.2) | Stable |
+| 1.10.0 | 26.8.x (tested: 26.8.2) | In development |
 
 > **Note:** Organization-level SCIM APIs require Keycloak **26+** with the Organizations feature enabled.
+
+### Upgrading to 1.10.0
+
+1.10.0 adds one opt-in setting and changes no existing behaviour, so no action is needed when
+upgrading.
+
+The new `SCIM_ADOPT_FEDERATED_USERS` setting (`scim.adopt.federated.users` on a realm) lets
+`POST /Users` take over an account that an identity provider login created before the SCIM
+client provisioned the user, instead of failing with `409`. It is off by default. Read
+[Adopting users created by an identity provider login](#adopting-users-created-by-an-identity-provider-login)
+before enabling it: an account is only adopted when its identity provider link identifies the
+user in the request.
 
 ### Upgrading to 1.9.2
 

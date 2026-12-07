@@ -324,7 +324,16 @@ take over the existing account instead. `POST /Users` adopts the existing user w
   own identity providers. In realm mode nothing is adopted while no alias is set, because a realm may also offer
   providers that anyone can sign up through (social login, self-registration), and adopting an account created
   through one of those would hand the provisioned user's access to whoever created it.
+* That link identifies the user in the request: its subject equals the request's `externalId`, or its username
+  equals the request's `userName` or one of its `emails` (ignoring case). The link holds what the identity provider
+  asserted at login and the account's owner cannot change it, whereas the account's username and email may be
+  editable in the account console. Without this check, someone who signed in through the provider and then changed
+  their own username or email to a colleague's would receive that colleague's access. A clash with an account whose
+  link does not match still fails with `409`.
 * In organization mode, the user is already a member of the organization.
+
+With `SCIM_EMAIL_AS_USERNAME` enabled, the request's `userName` is also matched against existing users' emails, so an
+account that the login created under a different Keycloak username is found even when the request has no `emails`.
 
 The request is applied to the user as a `PUT` would apply it (including `externalId`), the user is granted the
 `scim-managed` role, a supplied email is marked as verified as on a normal SCIM create, and the server answers `201 Created` with the existing user's id. From then on the user is an
@@ -333,10 +342,15 @@ Users created in the admin console or by federated user storage without an ident
 
 Things to check before enabling it:
 
-* The adopted user keeps the identity provider link it already has. The server does not compare that link's subject
-  with the request's `externalId`, since SCIM clients often map `externalId` to a different identifier than the one the
-  identity provider puts in its tokens. An old account that still holds a username or email that is later given to a
-  new person would be adopted for that new person, so remove such accounts when people leave.
+* The adopted user keeps the identity provider link it already has. Check which value your identity provider
+  configuration stores as the link's username (for OpenID Connect usually `preferred_username`, for SAML the
+  configured principal) and make sure it equals the `userName` or an email the SCIM client sends, or that the
+  client's `externalId` equals the subject the provider puts in its tokens. Otherwise nothing is adopted.
+* The link stays valid for the person who signed in. An old account whose link carries a username or email that the
+  identity provider later gives to a new person would be adopted for that new person, so remove such accounts when
+  people leave.
+* Adoption applies the request's `active` value, which defaults to `true`. An account that an administrator disabled
+  in Keycloak is enabled again when the SCIM client provisions it as active.
 * The request's `userName` is written to the adopted account. If only the email matched and the realm does not allow
   editing usernames, the request fails validation with `400` and nothing is changed. Make sure the username Keycloak
   creates at first login (the identity provider's username mapper) equals the `userName` the SCIM client sends.

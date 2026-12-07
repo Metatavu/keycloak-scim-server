@@ -17,7 +17,6 @@ import org.keycloak.models.*;
 
 import java.net.URI;
 import java.util.Objects;
-import java.util.Set;
 
 /**
  * SCIM server implementation for organizations
@@ -45,11 +44,11 @@ public abstract class OrganizationScimServer extends AbstractScimServer<Organiza
             return ScimErrors.invalidValue("Invalid email format for userName");
         }
 
-        Set<String> organizationIdentityProviders = scimContext.getIdentityProviderAliases();
+        // The organization's identity providers are only looked up once a candidate user was found
         UserModel adoptable = findAdoptableUser(
             scimContext,
             createRequest,
-            organizationIdentityProviders::contains,
+            alias -> scimContext.getIdentityProviderAliases().contains(alias),
             scimContext::isMember
         );
 

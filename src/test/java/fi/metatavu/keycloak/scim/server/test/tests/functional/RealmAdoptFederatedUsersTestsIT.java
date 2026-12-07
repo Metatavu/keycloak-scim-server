@@ -97,12 +97,55 @@ class RealmAdoptFederatedUsersTestsIT extends AbstractInternalAuthRealmScimTest 
         try {
             enableAdoption();
 
+            // The link's subject identifies the requested user, so the account qualifies for adoption
+            User request = createUserRequest("adopt-email-only-upn", "adopt-email-only@example.com");
+            request.putAdditionalProperty("externalId", "adopt-email-only-subject");
+
             // The test realm does not allow editing usernames, so adopting under another username is rejected
-            ApiException exception = assertThrows(ApiException.class,
-                () -> scimClient.createUser(createUserRequest("adopt-email-only-upn", "adopt-email-only@example.com")));
+            ApiException exception = assertThrows(ApiException.class, () -> scimClient.createUser(request));
             assertEquals(400, exception.getCode());
             assertNoScimManagedRole(userId);
             assertEquals("adopt-email-only", findRealmUser(TestConsts.TEST_REALM, userId).getUsername());
+        } finally {
+            deleteRealmUser(TestConsts.TEST_REALM, userId);
+        }
+    }
+
+    @Test
+    void testConflictWhenLinkIdentifiesAnotherPerson() {
+        ScimClient scimClient = getAuthenticatedScimClient();
+        // An account whose owner signed in through the trusted provider as someone else, and which
+        // now holds the username and email of the user being provisioned
+        String userId = createRealmUser(TestConsts.TEST_REALM, "adopt-squatted", "Idp", "User");
+        linkFederatedIdentity(TestConsts.TEST_REALM, userId, TEST_IDP, "adopt-squatter");
+
+        try {
+            enableAdoption();
+
+            User request = createUserRequest("adopt-squatted", "adopt-squatted@example.com");
+            request.putAdditionalProperty("externalId", "adopt-squatted-object-id");
+
+            ApiException exception = assertThrows(ApiException.class, () -> scimClient.createUser(request));
+            ScimErrorAssertions.assertScimError(exception, 409, "username");
+            assertNoScimManagedRole(userId);
+            assertNull(findRealmUser(TestConsts.TEST_REALM, userId).getAttributes());
+        } finally {
+            deleteRealmUser(TestConsts.TEST_REALM, userId);
+        }
+    }
+
+    @Test
+    void testConflictWhenOnlyEmailMatchesAndLinkIdentifiesAnotherPerson() {
+        ScimClient scimClient = getAuthenticatedScimClient();
+        String userId = createIdpUser("adopt-email-squatter");
+
+        try {
+            enableAdoption();
+
+            ApiException exception = assertThrows(ApiException.class,
+                () -> scimClient.createUser(createUserRequest("adopt-email-victim", "adopt-email-squatter@example.com")));
+            ScimErrorAssertions.assertScimError(exception, 409, "email");
+            assertNoScimManagedRole(userId);
         } finally {
             deleteRealmUser(TestConsts.TEST_REALM, userId);
         }

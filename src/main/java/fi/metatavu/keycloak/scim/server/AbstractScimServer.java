@@ -250,7 +250,7 @@ public abstract class AbstractScimServer <T extends ScimContext> implements Scim
      *
      * Only applies when the adopt-federated-users setting is enabled. The request must clash with
      * exactly one user (by username and/or email), and that user must be in scope, not yet managed
-     * by SCIM, and linked to a qualifying identity provider.
+     * by SCIM, and linked to a qualifying identity provider under the identity the request provisions.
      *
      * @param scimContext SCIM context
      * @param createRequest create user request
@@ -272,9 +272,7 @@ public abstract class AbstractScimServer <T extends ScimContext> implements Scim
         KeycloakSession session = scimContext.getSession();
 
         UserModel byUsername = session.users().getUserByUsername(realm, createRequest.getUserName());
-        String requestedEmail = createRequest.getEmails() != null && !createRequest.getEmails().isEmpty()
-            ? createRequest.getEmails().getFirst().getValue()
-            : null;
+        String requestedEmail = getRequestedEmail(scimContext, createRequest);
         UserModel byEmail = requestedEmail != null && !realm.isDuplicateEmailsAllowed()
             ? session.users().getUserByEmail(realm, requestedEmail)
             : null;
@@ -284,14 +282,32 @@ public abstract class AbstractScimServer <T extends ScimContext> implements Scim
             return null;
         }
 
-        Optional<String> link = ScimUserAdoption.findQualifyingLink(scimContext, candidate, qualifyingAlias);
+        Optional<String> link = ScimUserAdoption.findQualifyingLink(scimContext, candidate, qualifyingAlias, createRequest);
         if (link.isEmpty()) {
+            logger.infof("Not adopting user %s for SCIM create of %s: no trusted identity provider link identifies the requested user",
+                candidate.getId(), createRequest.getUserName());
             return null;
         }
 
         logger.infof("Adopting user %s created by identity provider %s login for SCIM create of %s",
             candidate.getId(), link.get(), createRequest.getUserName());
         return candidate;
+    }
+
+    /**
+     * Returns the email a create request will give the user: its first email or, when email is used
+     * as username and the request carries no emails, its userName.
+     *
+     * @param scimContext SCIM context
+     * @param createRequest create user request
+     * @return requested email, or null when the request sets none
+     */
+    private String getRequestedEmail(T scimContext, User createRequest) {
+        if (createRequest.getEmails() != null && !createRequest.getEmails().isEmpty()) {
+            return createRequest.getEmails().getFirst().getValue();
+        }
+
+        return scimContext.getConfig().getEmailAsUsername() ? createRequest.getUserName() : null;
     }
 
     /**
@@ -310,9 +326,7 @@ public abstract class AbstractScimServer <T extends ScimContext> implements Scim
             return ScimErrors.conflict(String.format("User already exists with username: %s", createRequest.getUserName()));
         }
 
-        String requestedEmail = createRequest.getEmails() != null && !createRequest.getEmails().isEmpty()
-            ? createRequest.getEmails().getFirst().getValue()
-            : null;
+        String requestedEmail = getRequestedEmail(scimContext, createRequest);
         if (requestedEmail != null && !realm.isDuplicateEmailsAllowed() && session.users().getUserByEmail(realm, requestedEmail) != null) {
             return ScimErrors.conflict(String.format("User already exists with email: %s", requestedEmail));
         }

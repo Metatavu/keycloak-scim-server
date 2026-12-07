@@ -38,6 +38,7 @@ class OrganizationAdoptFederatedUsersTestsIT extends AbstractOrganizationScimTes
     @AfterEach
     void resetSettings() {
         setOrganizationAttribute(TestConsts.ORGANIZATIONS_REALM, TestConsts.ORGANIZATION_1_ID, ADOPT_FEDERATED_USERS, null);
+        setOrganizationAttribute(TestConsts.ORGANIZATIONS_REALM, TestConsts.ORGANIZATION_EMAIL_AS_USERNAME_ID, ADOPT_FEDERATED_USERS, null);
     }
 
     @Test
@@ -72,6 +73,68 @@ class OrganizationAdoptFederatedUsersTestsIT extends AbstractOrganizationScimTes
                 userId,
                 OperationType.UPDATE
             );
+        } finally {
+            deleteRealmUser(TestConsts.ORGANIZATIONS_REALM, userId);
+        }
+    }
+
+    @Test
+    void testAdoptsMemberByEmailWhenEmailIsUsedAsUsername() throws ApiException {
+        ScimClient scimClient = getAuthenticatedScimClient(TestConsts.ORGANIZATION_EMAIL_AS_USERNAME_ID);
+        String email = "org-adopt-upn@example.com";
+        // The login created the account under another Keycloak username than the email SCIM sends as userName
+        String userId = createOrganizationMember(TestConsts.ORGANIZATIONS_REALM, TestConsts.ORGANIZATION_EMAIL_AS_USERNAME_ID, newUser("org-adopt-upn"));
+        linkFederatedIdentity(TestConsts.ORGANIZATIONS_REALM, userId, OTHER_ORGANIZATION_IDP, email);
+
+        try {
+            setOrganizationAttribute(TestConsts.ORGANIZATIONS_REALM, TestConsts.ORGANIZATION_EMAIL_AS_USERNAME_ID, ADOPT_FEDERATED_USERS, "true");
+
+            // No emails array: the userName is the only place the email appears
+            User adopted = scimClient.createUser(createUserRequest(email));
+
+            assertEquals(userId, adopted.getId());
+            assertEquals(email, adopted.getUserName());
+            assertTrue(hasScimManagedRole(userId));
+            assertEquals("org-adopt-upn", findRealmUser(TestConsts.ORGANIZATIONS_REALM, userId).getUsername());
+        } finally {
+            deleteRealmUser(TestConsts.ORGANIZATIONS_REALM, userId);
+        }
+    }
+
+    @Test
+    void testEmailOnlyMatchWithDifferentUsernameFailsValidationWithoutGrantingRole() throws ApiException {
+        ScimClient scimClient = getAuthenticatedScimClient(TestConsts.ORGANIZATION_1_ID);
+        String userId = createIdpMember("org-adopt-by-email", ORGANIZATION_1_IDP);
+
+        try {
+            enableAdoption();
+
+            // The organizations realm does not allow editing usernames, so adopting under another username is rejected
+            User request = createUserRequest("org-adopt-by-email-upn", "org-adopt-by-email@example.com");
+            request.putAdditionalProperty("externalId", "org-adopt-by-email-subject");
+
+            ApiException exception = assertThrows(ApiException.class, () -> scimClient.createUser(request));
+            assertEquals(400, exception.getCode());
+            assertFalse(hasScimManagedRole(userId));
+            assertEquals("org-adopt-by-email", findRealmUser(TestConsts.ORGANIZATIONS_REALM, userId).getUsername());
+        } finally {
+            deleteRealmUser(TestConsts.ORGANIZATIONS_REALM, userId);
+        }
+    }
+
+    @Test
+    void testConflictWhenLinkIdentifiesAnotherPerson() {
+        ScimClient scimClient = getAuthenticatedScimClient(TestConsts.ORGANIZATION_1_ID);
+        String userId = createOrganizationMember(TestConsts.ORGANIZATIONS_REALM, TestConsts.ORGANIZATION_1_ID, newUser("org-adopt-squatted"));
+        linkFederatedIdentity(TestConsts.ORGANIZATIONS_REALM, userId, ORGANIZATION_1_IDP, "org-adopt-squatter");
+
+        try {
+            enableAdoption();
+
+            ApiException exception = assertThrows(ApiException.class,
+                () -> scimClient.createUser(createUserRequest("org-adopt-squatted", "org-adopt-squatted@example.com")));
+            ScimErrorAssertions.assertScimError(exception, 409, "username");
+            assertFalse(hasScimManagedRole(userId));
         } finally {
             deleteRealmUser(TestConsts.ORGANIZATIONS_REALM, userId);
         }

@@ -6,6 +6,7 @@ import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
 
 import java.net.URI;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -81,6 +82,13 @@ public abstract class OrganizationScimContext extends ScimContext {
    * @return true if the user was successfully removed as a member
    */
   public abstract boolean removeMember(UserModel user);
+
+  /**
+   * Returns the aliases of the identity providers that belong to this organization
+   *
+   * @return identity provider aliases
+   */
+  public abstract Set<String> getIdentityProviderAliases();
 
   /**
    * Link the user to this organization's first IdP

@@ -291,6 +291,30 @@ public abstract class AbstractScimTest {
     }
 
     /**
+     * Links a user to an identity provider through the admin API, the way a first-broker-login
+     * would, so the user looks like an account created by an identity provider login.
+     *
+     * @param realm realm name
+     * @param userId user ID
+     * @param identityProviderAlias identity provider alias
+     * @param username username at the identity provider
+     */
+    protected void linkFederatedIdentity(String realm, String userId, String identityProviderAlias, String username) {
+        FederatedIdentityRepresentation link = new FederatedIdentityRepresentation();
+        link.setIdentityProvider(identityProviderAlias);
+        link.setUserId(String.format("%s-subject", username));
+        link.setUserName(username);
+
+        try (Response response = getKeycloakContainer().getKeycloakAdminClient()
+                .realm(realm)
+                .users()
+                .get(userId)
+                .addFederatedIdentity(identityProviderAlias, link)) {
+            assertEquals(204, response.getStatus());
+        }
+    }
+
+    /**
      * Creates a user directly through the Keycloak admin API, bypassing SCIM.
      * The created user does not get the scim-managed role.
      *

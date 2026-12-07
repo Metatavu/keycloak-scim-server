@@ -231,6 +231,7 @@ Configuration on instance level is done by defining environment variables on the
 | `SCIM_LINK_IDP`              | Enables support for linking realm identity provider with user.                                                                                                                                                             |
 | `SCIM_IDENTITY_PROVIDER_ALIAS`| Alias of Identity Provider to be linked to the user.                                                                                                                                                                      |
 | `SCIM_MANAGE_ALL_USERS`      | Exposes every realm user through SCIM instead of only users created through SCIM. See [Which users SCIM can see](#which-users-scim-can-see). Defaults to `false`.                                                          |
+| `SCIM_ADOPT_FEDERATED_USERS` | Lets a SCIM create take over a user that an identity provider login created before the SCIM client provisioned it, instead of failing with `409`. See [Adopting users created by an identity provider login](#adopting-users-created-by-an-identity-provider-login). Defaults to `false`. |
 
 ### Configuration on Realm level
 
@@ -250,7 +251,8 @@ PUT `/admin/realms/{realm}`
     "scim.basic.auth.password": "string",
     "scim.link.idp": "true|false",
     "scim.identity.provider.alias": "string",
-    "scim.manage.all.users": "true|false"
+    "scim.manage.all.users": "true|false",
+    "scim.adopt.federated.users": "true|false"
   }
 }
 ```
@@ -271,6 +273,7 @@ Configuration on organization level is done by defining organization attributes 
 | `SCIM_LINK_IDP`              | Enables support for linking organization identity provider with user.                                                                               |
 | `SCIM_EMAIL_AS_USERNAME`     | Forces server to use email as username instead of actual username. When enabled, username will be unaffected by update operations. Organization-level only. |
 | `SCIM_MANAGE_ALL_USERS`      | Exposes every organization member through SCIM instead of only members created through SCIM. See [Which users SCIM can see](#which-users-scim-can-see). Defaults to `false`.|
+| `SCIM_ADOPT_FEDERATED_USERS` | Lets a SCIM create take over a member that an organization identity provider login created before the SCIM client provisioned it, instead of failing with `409`. See [Adopting users created by an identity provider login](#adopting-users-created-by-an-identity-provider-login). Defaults to `false`.|
 
 ### Which users SCIM can see
 
@@ -301,6 +304,60 @@ on a realm does not enable it for the organizations in that realm.
 
 Users created through SCIM still receive the `scim-managed` role, so switching the setting back to `false` restores the
 default scoping.
+
+### Adopting users created by an identity provider login
+
+When a user signs in through an identity provider before the SCIM client has provisioned them, Keycloak creates the
+account during the first login. That account has no `scim-managed` role, so the SCIM client's matching query
+(for example Microsoft Entra ID's `GET /Users?filter=userName eq "..."`) does not find it, and the create that follows
+fails with `409` because the username or email is taken. The client never learns the user's id, so the user gets no
+`externalId` and no group memberships, and every later sync fails the same way.
+
+Set `SCIM_ADOPT_FEDERATED_USERS` (or the `scim.adopt.federated.users` realm attribute) to `true` to let such a create
+take over the existing account instead. `POST /Users` adopts the existing user when all of the following hold:
+
+* The requested username and/or email match exactly one existing user. If the username belongs to one user and the
+  email to another, the create still fails with `409`.
+* That user does not have the `scim-managed` role yet and is not a client service account.
+* That user is linked to a qualifying identity provider: in realm mode, the provider named in
+  `SCIM_IDENTITY_PROVIDER_ALIAS` (or `scim.identity.provider.alias`); in organization mode, one of the organization's
+  own identity providers. In realm mode nothing is adopted while no alias is set, because a realm may also offer
+  providers that anyone can sign up through (social login, self-registration), and adopting an account created
+  through one of those would hand the provisioned user's access to whoever created it.
+* That link identifies the user in the request: its subject equals the request's `externalId`, or its username
+  equals the request's `userName` or one of its `emails` (ignoring case). The link holds what the identity provider
+  asserted at login and the account's owner cannot change it, whereas the account's username and email may be
+  editable in the account console. Without this check, someone who signed in through the provider and then changed
+  their own username or email to a colleague's would receive that colleague's access. A clash with an account whose
+  link does not match still fails with `409`.
+* In organization mode, the user is already a member of the organization.
+
+In organization mode with `SCIM_EMAIL_AS_USERNAME` enabled, the request's `userName` is also matched against existing
+users' emails, so an account that the login created under a different Keycloak username is found even when the
+request has no `emails`. That email is marked as verified on adoption, as on a normal create.
+
+The request is applied to the user as a `PUT` would apply it (including `externalId`), the user is granted the
+`scim-managed` role, a supplied email is marked as verified as on a normal SCIM create, and the server answers `201 Created` with the existing user's id. From then on the user is an
+ordinary SCIM-managed user. Keycloak records a user update admin event, not a create, since no account was created.
+Users created in the admin console or by federated user storage without an identity provider link are never adopted.
+
+Things to check before enabling it:
+
+* The adopted user keeps the identity provider link it already has. Check which value your identity provider
+  configuration stores as the link's username (for OpenID Connect usually `preferred_username`, for SAML the
+  configured principal) and make sure it equals the `userName` or an email the SCIM client sends, or that the
+  client's `externalId` equals the subject the provider puts in its tokens. Otherwise nothing is adopted.
+* The link stays valid for the person who signed in. An old account whose link carries a username or email that the
+  identity provider later gives to a new person would be adopted for that new person, so remove such accounts when
+  people leave.
+* Adoption applies the request's `active` value, which defaults to `true`. An account that an administrator disabled
+  in Keycloak is enabled again when the SCIM client provisions it as active.
+* The request's `userName` is written to the adopted account. If only the email matched and the realm does not allow
+  editing usernames, the request fails validation with `400` and nothing is changed. Make sure the username Keycloak
+  creates at first login (the identity provider's username mapper) equals the `userName` the SCIM client sends.
+
+Unlike `SCIM_MANAGE_ALL_USERS`, this setting does not expose any other user to `GET /Users` or `DELETE /Users/{id}`.
+The organization attribute is read independently of the realm attribute and the environment variable.
 
 ## Authentication
 

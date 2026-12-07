@@ -87,6 +87,14 @@ public interface ScimConfig {
     boolean getManageAllUsers();
 
     /**
+     * Returns whether a SCIM create that clashes with a user created by an identity provider login
+     * adopts that user instead of failing with 409.
+     *
+     * @return true if identity provider created users are adopted on create
+     */
+    boolean getAdoptFederatedUsers();
+
+    /**
      * Gets the basic auth username (if using EXTERNAL mode with Basic auth)
      *
      * @return basic auth username or null if not configured

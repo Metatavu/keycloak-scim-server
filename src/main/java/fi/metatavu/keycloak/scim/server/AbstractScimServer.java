@@ -295,19 +295,19 @@ public abstract class AbstractScimServer <T extends ScimContext> implements Scim
     }
 
     /**
-     * Returns the email a create request will give the user: its first email or, when email is used
-     * as username and the request carries no emails, its userName.
+     * Returns the email a create request will give the user: its first email. Subclasses override
+     * this when their create takes the email from elsewhere.
      *
      * @param scimContext SCIM context
      * @param createRequest create user request
      * @return requested email, or null when the request sets none
      */
-    private String getRequestedEmail(T scimContext, User createRequest) {
+    protected String getRequestedEmail(T scimContext, User createRequest) {
         if (createRequest.getEmails() != null && !createRequest.getEmails().isEmpty()) {
             return createRequest.getEmails().getFirst().getValue();
         }
 
-        return scimContext.getConfig().getEmailAsUsername() ? createRequest.getUserName() : null;
+        return null;
     }
 
     /**

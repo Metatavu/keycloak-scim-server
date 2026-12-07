@@ -332,8 +332,9 @@ take over the existing account instead. `POST /Users` adopts the existing user w
   link does not match still fails with `409`.
 * In organization mode, the user is already a member of the organization.
 
-With `SCIM_EMAIL_AS_USERNAME` enabled, the request's `userName` is also matched against existing users' emails, so an
-account that the login created under a different Keycloak username is found even when the request has no `emails`.
+In organization mode with `SCIM_EMAIL_AS_USERNAME` enabled, the request's `userName` is also matched against existing
+users' emails, so an account that the login created under a different Keycloak username is found even when the
+request has no `emails`. That email is marked as verified on adoption, as on a normal create.
 
 The request is applied to the user as a `PUT` would apply it (including `externalId`), the user is granted the
 `scim-managed` role, a supplied email is marked as verified as on a normal SCIM create, and the server answers `201 Created` with the existing user's id. From then on the user is an

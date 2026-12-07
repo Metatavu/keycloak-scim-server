@@ -29,12 +29,14 @@ class RealmAdoptFederatedUsersTestsIT extends AbstractInternalAuthRealmScimTest 
 
     private static final String ADOPT_FEDERATED_USERS = "scim.adopt.federated.users";
     private static final String IDENTITY_PROVIDER_ALIAS = "scim.identity.provider.alias";
+    private static final String EMAIL_AS_USERNAME = "scim.email.as.username";
     private static final String TEST_IDP = "keycloak-oidc";
 
     @AfterEach
     void resetSettings() {
         setRealmAttribute(TestConsts.TEST_REALM, ADOPT_FEDERATED_USERS, null);
         setRealmAttribute(TestConsts.TEST_REALM, IDENTITY_PROVIDER_ALIAS, null);
+        setRealmAttribute(TestConsts.TEST_REALM, EMAIL_AS_USERNAME, null);
     }
 
     @Test
@@ -145,6 +147,27 @@ class RealmAdoptFederatedUsersTestsIT extends AbstractInternalAuthRealmScimTest 
             ApiException exception = assertThrows(ApiException.class,
                 () -> scimClient.createUser(createUserRequest("adopt-email-victim", "adopt-email-squatter@example.com")));
             ScimErrorAssertions.assertScimError(exception, 409, "email");
+            assertNoScimManagedRole(userId);
+        } finally {
+            deleteRealmUser(TestConsts.TEST_REALM, userId);
+        }
+    }
+
+    @Test
+    void testUserNameAsEmailIsNotAdoptedInRealmMode() {
+        ScimClient scimClient = getAuthenticatedScimClient();
+        String userId = createIdpUser("adopt-realm-eau");
+
+        try {
+            enableAdoption();
+            setRealmAttribute(TestConsts.TEST_REALM, EMAIL_AS_USERNAME, "true");
+
+            // Only organization creates take the email from the userName. In realm mode the request is
+            // neither matched to the user holding that email nor reported as a conflict; it is left to
+            // user profile validation, which rejects it as it did before adoption existed.
+            ApiException exception = assertThrows(ApiException.class,
+                () -> scimClient.createUser(createUserRequest("adopt-realm-eau@example.com")));
+            assertEquals(400, exception.getCode());
             assertNoScimManagedRole(userId);
         } finally {
             deleteRealmUser(TestConsts.TEST_REALM, userId);

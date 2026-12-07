@@ -88,11 +88,21 @@ public abstract class OrganizationScimServer extends AbstractScimServer<Organiza
             ScimUserAdoption.completeAdoption(
                 scimContext.getRealm(),
                 adoptable,
-                createRequest.getEmails() != null && !createRequest.getEmails().isEmpty()
+                getRequestedEmail(scimContext, createRequest) != null
             );
             URI location = scimContext.getServerBaseUri().resolve(String.format("v2/Users/%s", user.getId()));
             return Response.created(location).entity(user).build();
         });
+    }
+
+    /**
+     * An organization create stores the userName as the email when email is used as username, so a
+     * request without emails still requests one.
+     */
+    @Override
+    protected String getRequestedEmail(OrganizationScimContext scimContext, User createRequest) {
+        String email = super.getRequestedEmail(scimContext, createRequest);
+        return email == null && scimContext.getConfig().getEmailAsUsername() ? createRequest.getUserName() : email;
     }
 
     @Override

@@ -96,6 +96,8 @@ class OrganizationAdoptFederatedUsersTestsIT extends AbstractOrganizationScimTes
             assertEquals(email, adopted.getUserName());
             assertTrue(hasScimManagedRole(userId));
             assertEquals("org-adopt-upn", findRealmUser(TestConsts.ORGANIZATIONS_REALM, userId).getUsername());
+            // Like a normal create in this mode, which takes the email from the userName and verifies it
+            assertTrue(findRealmUser(TestConsts.ORGANIZATIONS_REALM, userId).isEmailVerified());
         } finally {
             deleteRealmUser(TestConsts.ORGANIZATIONS_REALM, userId);
         }
@@ -134,6 +136,22 @@ class OrganizationAdoptFederatedUsersTestsIT extends AbstractOrganizationScimTes
             ApiException exception = assertThrows(ApiException.class,
                 () -> scimClient.createUser(createUserRequest("org-adopt-squatted", "org-adopt-squatted@example.com")));
             ScimErrorAssertions.assertScimError(exception, 409, "username");
+            assertFalse(hasScimManagedRole(userId));
+        } finally {
+            deleteRealmUser(TestConsts.ORGANIZATIONS_REALM, userId);
+        }
+    }
+
+    @Test
+    void testConflictWhenUserNameIsTakenAsEmailAndEmailIsUsedAsUsername() {
+        ScimClient scimClient = getAuthenticatedScimClient(TestConsts.ORGANIZATION_EMAIL_AS_USERNAME_ID);
+        String userId = createOrganizationMember(TestConsts.ORGANIZATIONS_REALM, TestConsts.ORGANIZATION_EMAIL_AS_USERNAME_ID, newUser("org-adopt-taken"));
+
+        try {
+            // Adoption is off: the userName is the email the create would store, so it must clash
+            ApiException exception = assertThrows(ApiException.class,
+                () -> scimClient.createUser(createUserRequest("org-adopt-taken@example.com")));
+            ScimErrorAssertions.assertScimError(exception, 409, "email");
             assertFalse(hasScimManagedRole(userId));
         } finally {
             deleteRealmUser(TestConsts.ORGANIZATIONS_REALM, userId);

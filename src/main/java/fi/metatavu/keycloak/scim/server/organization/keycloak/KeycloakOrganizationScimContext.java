@@ -16,6 +16,8 @@ import org.keycloak.models.utils.ModelToRepresentation;
 import java.net.URI;
 import java.util.Collections;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.jboss.logging.Logger;
 
@@ -63,6 +65,13 @@ public class KeycloakOrganizationScimContext extends OrganizationScimContext {
     return getSession().getProvider(OrganizationProvider.class).removeMember(organization, user);
   }
   
+  @Override
+  public Set<String> getIdentityProviderAliases() {
+    return getSession().getProvider(OrganizationProvider.class).getIdentityProviders(organization)
+        .map(IdentityProviderModel::getAlias)
+        .collect(Collectors.toSet());
+  }
+
   @Override
   public boolean linkUserIdp(UserModel user, String scimUserEmail, String scimUserName, String scimExternalId) {
     if (scimUserEmail == null) {

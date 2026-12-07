@@ -73,6 +73,11 @@ public class KeycloakOrganizationScimConfig implements OrganizationScimConfig {
     }
 
     @Override
+    public boolean getAdoptFederatedUsers() {
+        return "true".equalsIgnoreCase(getAttribute(SCIM_ADOPT_FEDERATED_USERS));
+    }
+
+    @Override
     public String getBasicAuthUsername() {
         return getAttribute(SCIM_BASIC_AUTH_USERNAME);
     }

@@ -319,7 +319,11 @@ manage those users as well:
   from the organization: Keycloak deletes the account of a member the organization owns (created through SCIM or an
   organization identity provider) and only drops the membership of a member that was added from the realm.
 * Group members follow the same rule: only users SCIM can see are listed in group responses or can be added to and
-  removed from groups through SCIM. Other members are left in place on `PUT` or a `members` replace.
+  removed from groups through SCIM. Other members are left in place on `PUT` or a `members` replace. In organization
+  mode only members of the organization can be added to or removed from its [groups](#organization-groups): a `PATCH`
+  that references anyone else is rejected with `400` like an unknown id, and `POST`/`PUT` drop such references.
+  Responses list group members without checking the organization again, since Keycloak removes users from the
+  organization's groups when they leave it.
 * Service account users of clients are never listed, read, updated, deleted or put into groups through SCIM, regardless of this setting.
 
 > **Caution:** with this setting enabled, a deprovisioning rule on the identity provider side can delete any realm user,
@@ -777,10 +781,7 @@ organization groups of that organization. Requests, filters, paging, attribute s
   group of the same name. The same group name may exist in several organizations; each endpoint only sees its own.
 * A group of another organization, a realm group and the internal group Keycloak keeps for every organization answer
   `404` on `GET`, `PUT`, `PATCH` and `DELETE /Groups/{id}`.
-* Only members of the organization can join its groups. On top of the [managed-user rule](#which-users-scim-can-see), a
-  `PATCH` that references a user outside the organization is rejected with `400` like an unknown id, and `POST`/`PUT`
-  drop such references. Group responses list members without checking the organization again: Keycloak removes users
-  from the organization's groups when they leave it.
+* Only members of the organization can join its groups, see [Which users SCIM can see](#which-users-scim-can-see).
 * Admin events use the resource types `ORGANIZATION_GROUP` and `ORGANIZATION_GROUP_MEMBERSHIP` with the paths of the
   Keycloak admin API (`organizations/{organizationId}/groups/{groupId}[/members/{userId}]`), as Keycloak itself does for
   changes made in the admin console.
@@ -803,7 +804,8 @@ This role-based filtering applies to:
 - `GET /Users`
 - `GET`, `PUT` and `PATCH` on `/Users/{id}` (users outside the scope answer `404`)
 - `DELETE /Users/{id}` (users SCIM does not manage answer `403`)
-- group members in `/Groups` responses and membership changes through `/Groups`
+- group members in `/Groups` responses and membership changes through `/Groups`; on an organization endpoint, membership
+  changes are further limited to members of the organization
 
 The `scim-managed` role must exist in the realm. Without it, `GET /Users` fails and `DELETE /Users/{id}` is rejected for every user.
 

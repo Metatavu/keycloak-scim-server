@@ -156,65 +156,121 @@ public class GroupsController extends AbstractController {
      * @throws DuplicateGroupName when a sibling group already has the requested name
      */
     public Group updateGroup(ScimContext scimContext, GroupModel existing, fi.metatavu.keycloak.scim.server.model.Group group) throws DuplicateGroupName {
-        KeycloakSession session = scimContext.getSession();
-        RealmModel realm = scimContext.getRealm();
-
         if (group.getDisplayName() != null) {
             rename(scimContext, existing, group.getDisplayName());
         }
 
         Predicate<UserModel> isManaged = getManagedUserPredicate(scimContext);
-        Predicate<UserModel> isAssignable = getAssignableUserPredicate(scimContext);
 
-        // SCIM PUT is a full replace of the resource — reconcile members against the request.
-        // Okta's Group Push uses PUT (not PATCH) with the desired final member list.
-        // Only SCIM-managed users take part: members outside that set are invisible to the
-        // client, so they are neither removed nor added here.
-        List<GroupMembersInner> requestedMembers = group.getMembers();
-        if (requestedMembers != null) {
-            Set<String> desiredIds = requestedMembers.stream()
-                    .map(GroupMembersInner::getValue)
-                    .filter(Objects::nonNull)
-                    .collect(Collectors.toSet());
-
-            List<UserModel> currentMembers = session.users()
-                    .getGroupMembersStream(realm, existing)
-                    .collect(Collectors.toList());
-
-            Set<String> currentIds = currentMembers.stream()
-                    .map(UserModel::getId)
-                    .collect(Collectors.toSet());
-
-            UserCache userCache = session.getProvider(UserCache.class);
-
-            // Remove managed members no longer in the desired set
-            for (UserModel user : currentMembers) {
-                if (!desiredIds.contains(user.getId()) && isManaged.test(user)) {
-                    user.leaveGroup(existing);
-                    if (userCache != null) {
-                        userCache.evict(realm, user);
-                    }
-                    dispatchGroupMembershipLeaveEvent(scimContext, existing, user);
-                }
-            }
-
-            // Add members that are new
-            for (String id : desiredIds) {
-                if (currentIds.contains(id)) {
-                    continue;
-                }
-                UserModel user = session.users().getUserById(realm, id);
-                if (user != null && isAssignable.test(user)) {
-                    user.joinGroup(existing);
-                    if (userCache != null) {
-                        userCache.evict(realm, user);
-                    }
-                    dispatchGroupMembershipJoinEvent(scimContext, existing, user);
-                }
-            }
+        if (group.getMembers() != null) {
+            reconcileMembers(scimContext, existing, group.getMembers(), isManaged);
         }
 
         return translateGroup(scimContext, existing, AttributeSelection.DEFAULT, isManaged);
+    }
+
+    /**
+     * Reconciles the members of a group against the member list of a PUT request.
+     *
+     * <p>SCIM PUT is a full replace of the resource; Okta's Group Push uses PUT (not PATCH) with the
+     * desired final member list. Only SCIM-managed users take part: members outside that set are
+     * invisible to the client, so they are neither removed nor added here.
+     *
+     * @param scimContext SCIM context
+     * @param group group
+     * @param requestedMembers member list of the request
+     * @param isManaged predicate selecting SCIM-managed users
+     */
+    private void reconcileMembers(
+            ScimContext scimContext,
+            GroupModel group,
+            List<GroupMembersInner> requestedMembers,
+            Predicate<UserModel> isManaged
+    ) {
+        Set<String> desiredIds = requestedMembers.stream()
+                .map(GroupMembersInner::getValue)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+
+        List<UserModel> currentMembers = scimContext.getSession().users()
+                .getGroupMembersStream(scimContext.getRealm(), group)
+                .collect(Collectors.toList());
+
+        Set<String> currentIds = currentMembers.stream()
+                .map(UserModel::getId)
+                .collect(Collectors.toSet());
+
+        removeUnrequestedMembers(scimContext, group, currentMembers, desiredIds, isManaged);
+        addRequestedMembers(scimContext, group, desiredIds, currentIds);
+    }
+
+    /**
+     * Removes the managed members that are no longer in the desired set
+     *
+     * @param scimContext SCIM context
+     * @param group group
+     * @param currentMembers current members of the group
+     * @param desiredIds member ids of the request
+     * @param isManaged predicate selecting SCIM-managed users
+     */
+    private void removeUnrequestedMembers(
+            ScimContext scimContext,
+            GroupModel group,
+            List<UserModel> currentMembers,
+            Set<String> desiredIds,
+            Predicate<UserModel> isManaged
+    ) {
+        for (UserModel user : currentMembers) {
+            if (!desiredIds.contains(user.getId()) && isManaged.test(user)) {
+                user.leaveGroup(group);
+                evictFromUserCache(scimContext, user);
+                dispatchGroupMembershipLeaveEvent(scimContext, group, user);
+            }
+        }
+    }
+
+    /**
+     * Adds the requested users that are not members yet, dropping unknown ids and users the group
+     * scope does not let join
+     *
+     * @param scimContext SCIM context
+     * @param group group
+     * @param desiredIds member ids of the request
+     * @param currentIds ids of the current members
+     */
+    private void addRequestedMembers(
+            ScimContext scimContext,
+            GroupModel group,
+            Set<String> desiredIds,
+            Set<String> currentIds
+    ) {
+        Predicate<UserModel> isAssignable = getAssignableUserPredicate(scimContext);
+
+        for (String id : desiredIds) {
+            if (currentIds.contains(id)) {
+                continue;
+            }
+
+            UserModel user = scimContext.getSession().users().getUserById(scimContext.getRealm(), id);
+            if (user != null && isAssignable.test(user)) {
+                user.joinGroup(group);
+                evictFromUserCache(scimContext, user);
+                dispatchGroupMembershipJoinEvent(scimContext, group, user);
+            }
+        }
+    }
+
+    /**
+     * Evicts a user from Keycloak's user cache, so a following read of the user's groups is fresh
+     *
+     * @param scimContext SCIM context
+     * @param user user
+     */
+    private void evictFromUserCache(ScimContext scimContext, UserModel user) {
+        UserCache userCache = scimContext.getSession().getProvider(UserCache.class);
+        if (userCache != null) {
+            userCache.evict(scimContext.getRealm(), user);
+        }
     }
 
     /**

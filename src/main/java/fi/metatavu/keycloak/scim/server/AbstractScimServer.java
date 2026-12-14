@@ -6,6 +6,7 @@ import fi.metatavu.keycloak.scim.server.config.ScimConfig;
 import fi.metatavu.keycloak.scim.server.consts.ScimRoles;
 import fi.metatavu.keycloak.scim.server.attributes.AttributeSelection;
 import fi.metatavu.keycloak.scim.server.filter.ScimFilter;
+import fi.metatavu.keycloak.scim.server.groups.DuplicateGroupName;
 import fi.metatavu.keycloak.scim.server.groups.GroupsController;
 import fi.metatavu.keycloak.scim.server.groups.InvalidGroupMemberReference;
 import fi.metatavu.keycloak.scim.server.groups.InvalidGroupPatchValue;
@@ -414,13 +415,18 @@ public abstract class AbstractScimServer <T extends ScimContext> implements Scim
             return Response.status(Response.Status.NOT_FOUND).build();
         }
 
-        Group updated = groupsController.updateGroup(
-            scimContext,
-            existing,
-            updateRequest
-        );
+        try {
+            Group updated = groupsController.updateGroup(
+                scimContext,
+                existing,
+                updateRequest
+            );
 
-        return Response.ok(updated).build();
+            return Response.ok(updated).build();
+        } catch (DuplicateGroupName e) {
+            logger.warn("Cannot rename group: a sibling group already has the name");
+            return ScimErrors.conflict(e.getMessage());
+        }
     }
 
     @Override
@@ -453,6 +459,9 @@ public abstract class AbstractScimServer <T extends ScimContext> implements Scim
         } catch (UnsupportedPatchOperation e) {
             rollbackPatch(session);
             return ScimErrors.invalidSyntax("Unsupported patch operation");
+        } catch (DuplicateGroupName e) {
+            rollbackPatch(session);
+            return ScimErrors.conflict(e.getMessage());
         }
     }
 

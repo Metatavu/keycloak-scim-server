@@ -66,12 +66,13 @@ Organization-level `/Groups` endpoints now manage Keycloak organization groups; 
 `501 Not Implemented`. See [Organization groups](#organization-groups).
 
 The realm-level `/Groups` endpoints now only work with realm groups. Organization groups, including the internal group
-Keycloak keeps for every organization, are no longer listed and answer `404` on `GET`, `PUT`, `PATCH` and `DELETE`
-`/Groups/{id}`. Before, a realm-level SCIM client could read, rename or delete an organization group whose id it knew.
+Keycloak keeps for every organization, answer `404` on `GET`, `PUT`, `PATCH` and `DELETE` `/Groups/{id}`. Before, a
+realm-level SCIM client could read, rename or delete an organization group whose id it knew.
 
-`POST /Groups` with a `displayName` that another group at the same level already uses still answers `409 Conflict`, but
-now with a SCIM Error body instead of Keycloak's own error format. The `Location` header of a created group is now the
-absolute URL from `meta.location`.
+A `displayName` that a sibling group already uses answers `409 Conflict` with a SCIM Error body, on `POST /Groups` as
+well as on a rename through `PUT` or `PATCH /Groups/{id}`. Before, `POST` answered with Keycloak's own error format,
+and a rename failed only when the transaction committed. The `Location` header of a created group is now the absolute
+URL from `meta.location`.
 
 ### Upgrading to 1.9.2
 
@@ -768,20 +769,21 @@ reading very large groups should pass `excludedAttributes=members`.
 On an organization endpoint, `/realms/{realm}/scim/v2/organizations/{organizationId}/Groups` manages the Keycloak
 organization groups of that organization. Requests, filters, paging, attribute selection and `PATCH` behave as on the realm endpoint.
 
-* `POST /Groups` creates a top-level organization group. SCIM has no notion of group hierarchy, so groups are created
-  flat; a `displayName` already used by another top-level group of the organization answers `409`.
-* `GET /Groups` lists every group of the organization, including subgroups created in the admin console. The same group
-  name may exist in several organizations; each endpoint only sees its own.
+* SCIM has no notion of group hierarchy, so the endpoint works with the organization's top-level groups only.
+  `POST /Groups` creates one; a `displayName` already used by another top-level group of the organization answers
+  `409`, on create as well as on rename.
+* `GET /Groups` lists the top-level groups of the organization. Subgroups created in the admin console are not listed,
+  are not matched by `displayName` filters and answer `404` by id, so a subgroup can never be mistaken for a top-level
+  group of the same name. The same group name may exist in several organizations; each endpoint only sees its own.
 * A group of another organization, a realm group and the internal group Keycloak keeps for every organization answer
   `404` on `GET`, `PUT`, `PATCH` and `DELETE /Groups/{id}`.
 * Only members of the organization can join its groups. On top of the [managed-user rule](#which-users-scim-can-see), a
   `PATCH` that references a user outside the organization is rejected with `400` like an unknown id, and `POST`/`PUT`
-  drop such references. Group responses only list members of the organization.
+  drop such references. Group responses list members without checking the organization again: Keycloak removes users
+  from the organization's groups when they leave it.
 * Admin events use the resource types `ORGANIZATION_GROUP` and `ORGANIZATION_GROUP_MEMBERSHIP` with the paths of the
   Keycloak admin API (`organizations/{organizationId}/groups/{groupId}[/members/{userId}]`), as Keycloak itself does for
   changes made in the admin console.
-
-When a user leaves the organization, Keycloak removes them from the organization's groups.
 
 
 ## SCIM-Managed Users

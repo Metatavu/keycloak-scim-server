@@ -10,8 +10,8 @@ import org.keycloak.models.UserModel;
 import java.util.stream.Stream;
 
 /**
- * Realm groups. Organization groups live in the same table and are excluded, so the realm
- * endpoint can neither read nor change them.
+ * Realm groups. Keycloak's realm group queries return only realm groups, but a lookup by id also finds
+ * organization groups; those are treated as not found, so the realm endpoint can neither read nor change them.
  */
 class RealmGroupScope implements GroupScope {
 
@@ -36,13 +36,12 @@ class RealmGroupScope implements GroupScope {
 
     @Override
     public Stream<GroupModel> getGroupsStream() {
-        return session.groups().getGroupsStream(realm).filter(RealmGroupScope::isRealmGroup);
+        return session.groups().getGroupsStream(realm);
     }
 
     @Override
     public Stream<GroupModel> getGroupsByNameStream(String displayName) {
-        return session.groups().searchForGroupByNameStream(realm, displayName, true, null, null)
-            .filter(RealmGroupScope::isRealmGroup);
+        return session.groups().searchForGroupByNameStream(realm, displayName, true, null, null);
     }
 
     @Override

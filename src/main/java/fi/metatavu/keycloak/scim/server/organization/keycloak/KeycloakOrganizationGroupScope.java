@@ -13,10 +13,11 @@ import java.util.Objects;
 import java.util.stream.Stream;
 
 /**
- * The groups of one Keycloak organization. SCIM creates them flat, as top-level organization groups.
+ * The top-level groups of one Keycloak organization. SCIM has no group hierarchy, so it creates, lists and
+ * finds only these; subgroups created in the admin console stay out of reach.
  *
- * <p>Keycloak keeps every organization member in an internal group that is itself an organization
- * group; it is excluded, so SCIM can neither rename nor delete it nor manage membership through it.
+ * <p>Top-level organization groups are the children of an internal group in which Keycloak keeps every
+ * organization member. That internal group is not top-level itself, so SCIM cannot reach it either.
  */
 class KeycloakOrganizationGroupScope implements GroupScope {
 
@@ -38,17 +39,19 @@ class KeycloakOrganizationGroupScope implements GroupScope {
     @Override
     public GroupModel findGroup(String groupId) {
         GroupModel group = session.groups().getGroupById(realm, groupId);
-        return group != null && belongsToOrganization(group) ? group : null;
+        return group != null && isTopLevelGroup(group) ? group : null;
     }
 
     @Override
     public Stream<GroupModel> getGroupsStream() {
-        return getOrganizationProvider().searchGroupsByName(organization, "", false, null, null);
+        return getOrganizationProvider().getTopLevelGroups(organization, null, null);
     }
 
     @Override
     public Stream<GroupModel> getGroupsByNameStream(String displayName) {
-        return getOrganizationProvider().searchGroupsByName(organization, displayName, true, null, null);
+        String internalGroupId = getInternalGroupId();
+        return getOrganizationProvider().searchGroupsByName(organization, displayName, true, null, null)
+            .filter(group -> Objects.equals(group.getParentId(), internalGroupId));
     }
 
     @Override
@@ -71,11 +74,15 @@ class KeycloakOrganizationGroupScope implements GroupScope {
         return "organizations/" + organization.getId() + "/groups/" + group.getId();
     }
 
-    private boolean belongsToOrganization(GroupModel group) {
+    private boolean isTopLevelGroup(GroupModel group) {
         return group.getType() == GroupModel.Type.ORGANIZATION
             && group.getOrganization() != null
             && Objects.equals(group.getOrganization().getId(), organization.getId())
-            && !Objects.equals(group.getId(), getOrganizationProvider().getOrganizationGroup(organization).getId());
+            && Objects.equals(group.getParentId(), getInternalGroupId());
+    }
+
+    private String getInternalGroupId() {
+        return getOrganizationProvider().getOrganizationGroup(organization).getId();
     }
 
     private OrganizationProvider getOrganizationProvider() {

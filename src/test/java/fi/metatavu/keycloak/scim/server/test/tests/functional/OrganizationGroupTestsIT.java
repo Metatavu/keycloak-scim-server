@@ -232,6 +232,51 @@ public class OrganizationGroupTestsIT extends AbstractOrganizationScimTest {
         deleteRealmUser(TestConsts.ORGANIZATIONS_REALM, user.getId());
     }
 
+    @Test
+    void testSubgroupsAreOutOfReach() throws Exception {
+        ScimClient scimClient = getAuthenticatedScimClient(TestConsts.ORGANIZATION_1_ID);
+        Group parent = createGroup(scimClient, "org-parent");
+        String subgroupId = createOrganizationSubgroup(TestConsts.ORGANIZATION_1_ID, parent.getId(), "org-twin");
+
+        Group topLevelTwin = createGroup(scimClient, "org-twin");
+
+        GroupsList twins = scimClient.listGroups("displayName eq \"org-twin\"", 1, 10);
+        assertEquals(1, twins.getTotalResults());
+        assertEquals(topLevelTwin.getId(), twins.getResources().getFirst().getId());
+
+        GroupsList allGroups = scimClient.listGroups(null, 1, 100);
+        assertTrue(allGroups.getResources().stream().noneMatch(group -> group.getId().equals(subgroupId)));
+
+        assertEquals(404, assertThrows(ApiException.class, () -> scimClient.findGroup(subgroupId)).getCode());
+        assertEquals(404, assertThrows(ApiException.class, () -> scimClient.patchGroup(subgroupId, replaceDisplayName("org-renamed-sub"))).getCode());
+        assertEquals(404, assertThrows(ApiException.class, () -> scimClient.deleteGroup(subgroupId)).getCode());
+
+        scimClient.deleteGroup(topLevelTwin.getId());
+        scimClient.deleteGroup(parent.getId());
+    }
+
+    @Test
+    void testRenameToTakenNameConflicts() throws ApiException, IOException {
+        ScimClient scimClient = getAuthenticatedScimClient(TestConsts.ORGANIZATION_1_ID);
+        Group taken = createGroup(scimClient, "org-rename-taken");
+        Group renamed = createGroup(scimClient, "org-rename-source");
+
+        assertScimUniquenessError(assertThrows(ApiException.class, () -> scimClient.patchGroup(renamed.getId(), replaceDisplayName("org-rename-taken"))));
+        Group update = new Group().schemas(List.of("urn:ietf:params:scim:schemas:core:2.0:Group")).displayName("org-rename-taken");
+        assertScimUniquenessError(assertThrows(ApiException.class, () -> scimClient.updateGroup(renamed.getId(), update)));
+        assertEquals("org-rename-source", scimClient.findGroup(renamed.getId()).getDisplayName());
+
+        scimClient.deleteGroup(taken.getId());
+        scimClient.deleteGroup(renamed.getId());
+    }
+
+    private void assertScimUniquenessError(ApiException exception) throws IOException {
+        assertEquals(409, exception.getCode());
+        JsonNode error = OBJECT_MAPPER.readTree(exception.getResponseBody());
+        assertEquals("urn:ietf:params:scim:api:messages:2.0:Error", error.get("schemas").get(0).asText());
+        assertEquals("uniqueness", error.get("scimType").asText());
+    }
+
     private void assertAdminEvent(List<AdminEvent> adminEvents, ResourceType resourceType, OperationType operationType, String resourcePath) {
         assertEquals(1, adminEvents.stream()
             .filter(event -> event.getResourceType() == resourceType && event.getOperationType() == operationType)
@@ -291,6 +336,24 @@ public class OrganizationGroupTestsIT extends AbstractOrganizationScimTest {
 
         assertEquals(200, response.statusCode(), response.body());
         return OBJECT_MAPPER.readTree(response.body());
+    }
+
+    private String createOrganizationSubgroup(String organizationId, String parentId, String name) throws IOException, InterruptedException {
+        String token = getKeycloakContainer().getKeycloakAdminClient().tokenManager().getAccessToken().getToken();
+        URI uri = URI.create(getKeycloakContainer().getAuthServerUrl())
+            .resolve(String.format("/admin/realms/%s/organizations/%s/groups/%s/children", TestConsts.ORGANIZATIONS_REALM, organizationId, parentId));
+
+        HttpResponse<String> response = HTTP_CLIENT.send(
+            HttpRequest.newBuilder(uri)
+                .header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(OBJECT_MAPPER.writeValueAsString(Map.of("name", name))))
+                .build(),
+            HttpResponse.BodyHandlers.ofString()
+        );
+
+        assertEquals(201, response.statusCode(), response.body());
+        return OBJECT_MAPPER.readTree(response.body()).get("id").asText();
     }
 
 }

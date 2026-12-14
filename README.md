@@ -30,6 +30,7 @@ This project provides a **SCIM 2.0-compliant extension** for [Keycloak](https://
 - [Identity Provider Linking](#identity-provider-linking)
   - [Identity Provider Linking with Azure Entra ID](#identity-provider-linking-with-azure-entra-id)
 - [Group responses and large groups](#group-responses-and-large-groups)
+- [Organization groups](#organization-groups)
 - [SCIM-Managed Users](#scim-managed-users)
 - [License](#license)
 
@@ -50,8 +51,9 @@ This project provides a **SCIM 2.0-compliant extension** for [Keycloak](https://
 
 ### Upgrading to 1.10.0
 
-1.10.0 adds one opt-in setting and changes no existing behaviour, so no action is needed when
-upgrading.
+1.10.0 adds one opt-in setting and group support on organization endpoints. The only change to
+existing behaviour concerns realm-level clients that addressed organization groups by id (see
+below); otherwise no action is needed when upgrading.
 
 The new `SCIM_ADOPT_FEDERATED_USERS` setting (`scim.adopt.federated.users` on a realm) lets
 `POST /Users` take over an account that an identity provider login created before the SCIM
@@ -59,6 +61,18 @@ client provisioned the user, instead of failing with `409`. It is off by default
 [Adopting users created by an identity provider login](#adopting-users-created-by-an-identity-provider-login)
 before enabling it: an account is only adopted when its identity provider link identifies the
 user in the request.
+
+Organization-level `/Groups` endpoints now manage Keycloak organization groups; before, they answered
+`501 Not Implemented`. See [Organization groups](#organization-groups).
+
+The realm-level `/Groups` endpoints now only work with realm groups. Organization groups, including the internal group
+Keycloak keeps for every organization, answer `404` on `GET`, `PUT`, `PATCH` and `DELETE` `/Groups/{id}`. Before, a
+realm-level SCIM client could read, rename or delete an organization group whose id it knew.
+
+A `displayName` that a sibling group already uses answers `409 Conflict` with a SCIM Error body, on `POST /Groups` as
+well as on a rename through `PUT` or `PATCH /Groups/{id}`. Before, `POST` answered with Keycloak's own error format,
+and a rename failed only when the transaction committed. The `Location` header of a created group is now the absolute
+URL from `meta.location`.
 
 ### Upgrading to 1.9.2
 
@@ -305,7 +319,11 @@ manage those users as well:
   from the organization: Keycloak deletes the account of a member the organization owns (created through SCIM or an
   organization identity provider) and only drops the membership of a member that was added from the realm.
 * Group members follow the same rule: only users SCIM can see are listed in group responses or can be added to and
-  removed from groups through SCIM. Other members are left in place on `PUT` or a `members` replace.
+  removed from groups through SCIM. Other members are left in place on `PUT` or a `members` replace. In organization
+  mode only members of the organization can be added to or removed from its [groups](#organization-groups): a `PATCH`
+  that references anyone else is rejected with `400` like an unknown id, and `POST`/`PUT` drop such references.
+  Responses list group members without checking the organization again, since Keycloak removes users from the
+  organization's groups when they leave it.
 * Service account users of clients are never listed, read, updated, deleted or put into groups through SCIM, regardless of this setting.
 
 > **Caution:** with this setting enabled, a deprovisioning rule on the identity provider side can delete any realm user,
@@ -750,6 +768,24 @@ full membership: `members` is `"returned": "default"` in the core Group schema
 (RFC 7643 §8.7.1), so omitting it by default would be non-conformant. Clients
 reading very large groups should pass `excludedAttributes=members`.
 
+## Organization groups
+
+On an organization endpoint, `/realms/{realm}/scim/v2/organizations/{organizationId}/Groups` manages the Keycloak
+organization groups of that organization. Requests, filters, paging, attribute selection and `PATCH` behave as on the realm endpoint.
+
+* SCIM has no notion of group hierarchy, so the endpoint works with the organization's top-level groups only.
+  `POST /Groups` creates one; a `displayName` already used by another top-level group of the organization answers
+  `409`, on create as well as on rename.
+* `GET /Groups` lists the top-level groups of the organization. Subgroups created in the admin console are not listed,
+  are not matched by `displayName` filters and answer `404` by id, so a subgroup can never be mistaken for a top-level
+  group of the same name. The same group name may exist in several organizations; each endpoint only sees its own.
+* A group of another organization, a realm group and the internal group Keycloak keeps for every organization answer
+  `404` on `GET`, `PUT`, `PATCH` and `DELETE /Groups/{id}`.
+* Only members of the organization can join its groups, see [Which users SCIM can see](#which-users-scim-can-see).
+* Admin events use the resource types `ORGANIZATION_GROUP` and `ORGANIZATION_GROUP_MEMBERSHIP` with the paths of the
+  Keycloak admin API (`organizations/{organizationId}/groups/{groupId}[/members/{userId}]`), as Keycloak itself does for
+  changes made in the admin console.
+
 
 ## SCIM-Managed Users
 
@@ -768,7 +804,8 @@ This role-based filtering applies to:
 - `GET /Users`
 - `GET`, `PUT` and `PATCH` on `/Users/{id}` (users outside the scope answer `404`)
 - `DELETE /Users/{id}` (users SCIM does not manage answer `403`)
-- group members in `/Groups` responses and membership changes through `/Groups`
+- group members in `/Groups` responses and membership changes through `/Groups`; on an organization endpoint, membership
+  changes are further limited to members of the organization
 
 The `scim-managed` role must exist in the realm. Without it, `GET /Users` fails and `DELETE /Users/{id}` is rejected for every user.
 

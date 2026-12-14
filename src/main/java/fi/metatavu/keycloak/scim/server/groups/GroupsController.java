@@ -18,7 +18,6 @@ import fi.metatavu.keycloak.scim.server.patch.UnsupportedPatchOperation;
 import fi.metatavu.keycloak.scim.server.users.ScimManagedUsers;
 import org.jboss.logging.Logger;
 import org.keycloak.events.admin.OperationType;
-import org.keycloak.events.admin.ResourceType;
 import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
@@ -59,14 +58,15 @@ public class GroupsController extends AbstractController {
         KeycloakSession session = scimContext.getSession();
         RealmModel realm = scimContext.getRealm();
 
-        GroupModel group = session.groups().createGroup(realm, scimGroup.getDisplayName());
+        GroupModel group = scimContext.getGroupScope().createGroup(scimGroup.getDisplayName());
         Predicate<UserModel> isManaged = getManagedUserPredicate(scimContext);
+        Predicate<UserModel> isAssignable = getAssignableUserPredicate(scimContext);
 
         if (scimGroup.getMembers() != null) {
             for (GroupMembersInner member : scimGroup.getMembers()) {
                 // Users outside the SCIM-managed set are dropped like unknown ids
                 UserModel user = session.users().getUserById(realm, member.getValue());
-                if (user != null && isManaged.test(user)) {
+                if (user != null && isAssignable.test(user)) {
                     user.joinGroup(group);
                 }
             }
@@ -90,9 +90,7 @@ public class GroupsController extends AbstractController {
             String groupId,
             AttributeSelection attributeSelection
     ) {
-        KeycloakSession session = scimContext.getSession();
-        RealmModel realm = scimContext.getRealm();
-        GroupModel group = session.groups().getGroupById(realm, groupId);
+        GroupModel group = scimContext.getGroupScope().findGroup(groupId);
         if (group == null) {
             return null;
         }
@@ -117,11 +115,8 @@ public class GroupsController extends AbstractController {
             int maxResults,
             AttributeSelection attributeSelection
     ) {
-        KeycloakSession session = scimContext.getSession();
-        RealmModel realm = scimContext.getRealm();
+        GroupScope groupScope = scimContext.getGroupScope();
         GroupsList result = new GroupsList();
-
-        Map<String, String> searchParams = new HashMap<>();
 
         // For now only support to filter on display name
         List<GroupModel> filteredGroups;
@@ -129,9 +124,9 @@ public class GroupsController extends AbstractController {
                 String attribute, ScimFilter.Operator operator, String value
         ) && operator == ScimFilter.Operator.EQ && attribute.equals(GroupAttribute.DISPLAY_NAME.getScimPath())){
             // Not paged here: the page is cut once below, and paging the query too applied the offset twice
-            filteredGroups = session.groups().searchForGroupByNameStream(realm, value, true, null, null).toList();
+            filteredGroups = groupScope.getGroupsByNameStream(value).toList();
         }else{
-            filteredGroups = session.groups().getGroupsStream(realm).toList();
+            filteredGroups = groupScope.getGroupsStream().toList();
         }
 
         // Resolved once for the whole page rather than once per group
@@ -158,66 +153,124 @@ public class GroupsController extends AbstractController {
      * @param existing existing group
      * @param group SCIM group
      * @return updated group
+     * @throws DuplicateGroupName when a sibling group already has the requested name
      */
-    public Group updateGroup(ScimContext scimContext, GroupModel existing, fi.metatavu.keycloak.scim.server.model.Group group) {
-        KeycloakSession session = scimContext.getSession();
-        RealmModel realm = scimContext.getRealm();
-
+    public Group updateGroup(ScimContext scimContext, GroupModel existing, fi.metatavu.keycloak.scim.server.model.Group group) throws DuplicateGroupName {
         if (group.getDisplayName() != null) {
-            existing.setName(group.getDisplayName());
+            rename(scimContext, existing, group.getDisplayName());
         }
 
         Predicate<UserModel> isManaged = getManagedUserPredicate(scimContext);
 
-        // SCIM PUT is a full replace of the resource — reconcile members against the request.
-        // Okta's Group Push uses PUT (not PATCH) with the desired final member list.
-        // Only SCIM-managed users take part: members outside that set are invisible to the
-        // client, so they are neither removed nor added here.
-        List<GroupMembersInner> requestedMembers = group.getMembers();
-        if (requestedMembers != null) {
-            Set<String> desiredIds = requestedMembers.stream()
-                    .map(GroupMembersInner::getValue)
-                    .filter(Objects::nonNull)
-                    .collect(Collectors.toSet());
-
-            List<UserModel> currentMembers = session.users()
-                    .getGroupMembersStream(realm, existing)
-                    .collect(Collectors.toList());
-
-            Set<String> currentIds = currentMembers.stream()
-                    .map(UserModel::getId)
-                    .collect(Collectors.toSet());
-
-            UserCache userCache = session.getProvider(UserCache.class);
-
-            // Remove managed members no longer in the desired set
-            for (UserModel user : currentMembers) {
-                if (!desiredIds.contains(user.getId()) && isManaged.test(user)) {
-                    user.leaveGroup(existing);
-                    if (userCache != null) {
-                        userCache.evict(realm, user);
-                    }
-                    dispatchGroupMembershipLeaveEvent(scimContext, existing, user);
-                }
-            }
-
-            // Add members that are new
-            for (String id : desiredIds) {
-                if (currentIds.contains(id)) {
-                    continue;
-                }
-                UserModel user = session.users().getUserById(realm, id);
-                if (user != null && isManaged.test(user)) {
-                    user.joinGroup(existing);
-                    if (userCache != null) {
-                        userCache.evict(realm, user);
-                    }
-                    dispatchGroupMembershipJoinEvent(scimContext, existing, user);
-                }
-            }
+        if (group.getMembers() != null) {
+            reconcileMembers(scimContext, existing, group.getMembers(), isManaged);
         }
 
         return translateGroup(scimContext, existing, AttributeSelection.DEFAULT, isManaged);
+    }
+
+    /**
+     * Reconciles the members of a group against the member list of a PUT request.
+     *
+     * <p>SCIM PUT is a full replace of the resource; Okta's Group Push uses PUT (not PATCH) with the
+     * desired final member list. Only SCIM-managed users take part: members outside that set are
+     * invisible to the client, so they are neither removed nor added here.
+     *
+     * @param scimContext SCIM context
+     * @param group group
+     * @param requestedMembers member list of the request
+     * @param isManaged predicate selecting SCIM-managed users
+     */
+    private void reconcileMembers(
+            ScimContext scimContext,
+            GroupModel group,
+            List<GroupMembersInner> requestedMembers,
+            Predicate<UserModel> isManaged
+    ) {
+        Set<String> desiredIds = requestedMembers.stream()
+                .map(GroupMembersInner::getValue)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+
+        List<UserModel> currentMembers = scimContext.getSession().users()
+                .getGroupMembersStream(scimContext.getRealm(), group)
+                .collect(Collectors.toList());
+
+        Set<String> currentIds = currentMembers.stream()
+                .map(UserModel::getId)
+                .collect(Collectors.toSet());
+
+        removeUnrequestedMembers(scimContext, group, currentMembers, desiredIds, isManaged);
+        addRequestedMembers(scimContext, group, desiredIds, currentIds);
+    }
+
+    /**
+     * Removes the managed members that are no longer in the desired set
+     *
+     * @param scimContext SCIM context
+     * @param group group
+     * @param currentMembers current members of the group
+     * @param desiredIds member ids of the request
+     * @param isManaged predicate selecting SCIM-managed users
+     */
+    private void removeUnrequestedMembers(
+            ScimContext scimContext,
+            GroupModel group,
+            List<UserModel> currentMembers,
+            Set<String> desiredIds,
+            Predicate<UserModel> isManaged
+    ) {
+        for (UserModel user : currentMembers) {
+            if (!desiredIds.contains(user.getId()) && isManaged.test(user)) {
+                user.leaveGroup(group);
+                evictFromUserCache(scimContext, user);
+                dispatchGroupMembershipLeaveEvent(scimContext, group, user);
+            }
+        }
+    }
+
+    /**
+     * Adds the requested users that are not members yet, dropping unknown ids and users the group
+     * scope does not let join
+     *
+     * @param scimContext SCIM context
+     * @param group group
+     * @param desiredIds member ids of the request
+     * @param currentIds ids of the current members
+     */
+    private void addRequestedMembers(
+            ScimContext scimContext,
+            GroupModel group,
+            Set<String> desiredIds,
+            Set<String> currentIds
+    ) {
+        Predicate<UserModel> isAssignable = getAssignableUserPredicate(scimContext);
+
+        for (String id : desiredIds) {
+            if (currentIds.contains(id)) {
+                continue;
+            }
+
+            UserModel user = scimContext.getSession().users().getUserById(scimContext.getRealm(), id);
+            if (user != null && isAssignable.test(user)) {
+                user.joinGroup(group);
+                evictFromUserCache(scimContext, user);
+                dispatchGroupMembershipJoinEvent(scimContext, group, user);
+            }
+        }
+    }
+
+    /**
+     * Evicts a user from Keycloak's user cache, so a following read of the user's groups is fresh
+     *
+     * @param scimContext SCIM context
+     * @param user user
+     */
+    private void evictFromUserCache(ScimContext scimContext, UserModel user) {
+        UserCache userCache = scimContext.getSession().getProvider(UserCache.class);
+        if (userCache != null) {
+            userCache.evict(scimContext.getRealm(), user);
+        }
     }
 
     /**
@@ -240,8 +293,9 @@ public class GroupsController extends AbstractController {
             GroupModel existing,
             fi.metatavu.keycloak.scim.server.model.PatchRequest patchRequest,
             AttributeSelection attributeSelection
-    ) throws UnsupportedGroupPath, UnsupportedPatchOperation, InvalidGroupMemberReference, InvalidGroupPatchValue {
+    ) throws UnsupportedGroupPath, UnsupportedPatchOperation, InvalidGroupMemberReference, InvalidGroupPatchValue, DuplicateGroupName {
         Predicate<UserModel> isManaged = getManagedUserPredicate(scimContext);
+        Predicate<UserModel> isAssignable = getAssignableUserPredicate(scimContext);
         // Admin events are only dispatched once every operation has succeeded,
         // so a failed (and rolled back) PATCH emits none.
         List<Runnable> pendingEvents = new ArrayList<>();
@@ -279,7 +333,7 @@ public class GroupsController extends AbstractController {
                     if (attr == null) {
                         throw new UnsupportedGroupPath("Unsupported attribute: " + attrPath);
                     }
-                    applyGroupPatch(scimContext, op, attr, attrPath, entry.getValue(), existing, isManaged, pendingEvents);
+                    applyGroupPatch(scimContext, op, attr, attrPath, entry.getValue(), existing, isAssignable, pendingEvents);
                 }
                 continue;
             }
@@ -320,7 +374,7 @@ public class GroupsController extends AbstractController {
                 }
             }
 
-            applyGroupPatch(scimContext, op, groupAttribute, path, effectiveValue, existing, isManaged, pendingEvents);
+            applyGroupPatch(scimContext, op, groupAttribute, path, effectiveValue, existing, isAssignable, pendingEvents);
         }
 
         pendingEvents.forEach(Runnable::run);
@@ -348,12 +402,14 @@ public class GroupsController extends AbstractController {
      * first unresolved ID raises {@link InvalidGroupMemberReference}, so the
      * group's membership stays intact for that operation.
      *
-     * <p>Only SCIM-managed users can be added or removed; a REPLACE leaves
-     * members outside that set in place.
+     * <p>Only users the group scope lets join (SCIM-managed and, for an
+     * organization, members of it) can be added or removed; a REPLACE leaves
+     * other members in place.
      *
      * <p>Used by both the path-less and path-based PatchOp branches of
      * {@link #patchGroup}.
      *
+     * @param isAssignable predicate selecting users this PATCH may add or remove
      * @param pendingEvents admin events to dispatch once the whole PATCH has succeeded
      */
     private void applyGroupPatch(
@@ -363,9 +419,9 @@ public class GroupsController extends AbstractController {
             String attrPath,
             Object value,
             GroupModel existing,
-            Predicate<UserModel> isManaged,
+            Predicate<UserModel> isAssignable,
             List<Runnable> pendingEvents
-    ) throws InvalidGroupMemberReference, UnsupportedGroupPath {
+    ) throws InvalidGroupMemberReference, UnsupportedGroupPath, DuplicateGroupName {
         KeycloakSession session = scimContext.getSession();
         RealmModel realm = scimContext.getRealm();
 
@@ -376,13 +432,13 @@ public class GroupsController extends AbstractController {
                         if (!(value instanceof String s)) {
                             throw new UnsupportedGroupPath("displayName requires a string value");
                         }
-                        existing.setName(s);
+                        rename(scimContext, existing, s);
                     }
                     case MEMBERS -> {
-                        List<UserModel> resolved = resolveMembers(session, realm, value, isManaged);
+                        List<UserModel> resolved = resolveMembers(session, realm, value, isAssignable);
                         if (op == PatchOperation.REPLACE) {
                             session.users().getGroupMembersStream(realm, existing)
-                                    .filter(isManaged)
+                                    .filter(isAssignable)
                                     .forEach(u -> {
                                         u.leaveGroup(existing);
                                         pendingEvents.add(() -> dispatchGroupMembershipLeaveEvent(scimContext, existing, u));
@@ -403,7 +459,7 @@ public class GroupsController extends AbstractController {
                         // member id surfaces as 400 InvalidGroupMemberReference rather than a
                         // silent no-op. SCIM clients with stale state get an actionable error
                         // instead of believing the membership change went through.
-                        List<UserModel> resolved = resolveMembers(session, realm, value, isManaged);
+                        List<UserModel> resolved = resolveMembers(session, realm, value, isAssignable);
                         for (UserModel u : resolved) {
                             u.leaveGroup(existing);
                             pendingEvents.add(() -> dispatchGroupMembershipLeaveEvent(scimContext, existing, u));
@@ -438,15 +494,15 @@ public class GroupsController extends AbstractController {
      * @param session Keycloak session
      * @param realm realm
      * @param value PatchOp value
-     * @param isManaged predicate selecting SCIM-managed users
+     * @param isAssignable predicate selecting users that may be added or removed
      * @return resolved users
-     * @throws InvalidGroupMemberReference when an ID is unknown or not SCIM-managed
+     * @throws InvalidGroupMemberReference when an ID is unknown or not assignable
      */
     private List<UserModel> resolveMembers(
             KeycloakSession session,
             RealmModel realm,
             Object value,
-            Predicate<UserModel> isManaged
+            Predicate<UserModel> isAssignable
     ) throws InvalidGroupMemberReference {
         List<UserModel> out = new ArrayList<>();
         if (!(value instanceof List<?> list)) {
@@ -465,7 +521,7 @@ public class GroupsController extends AbstractController {
                 continue;
             }
             UserModel user = session.users().getUserById(realm, memberId);
-            if (user == null || !isManaged.test(user)) {
+            if (user == null || !isAssignable.test(user)) {
                 throw new InvalidGroupMemberReference(memberId);
             }
             out.add(user);
@@ -565,7 +621,7 @@ public class GroupsController extends AbstractController {
     }
 
     /**
-     * Returns the predicate selecting users that group operations may see and modify.
+     * Returns the predicate selecting users that group responses may list.
      *
      * Same rule as {@link ScimManagedUsers#predicate}, but fails closed like
      * {@link ScimManagedUsers#isManaged}: when the scim-managed role is missing and the
@@ -584,6 +640,44 @@ public class GroupsController extends AbstractController {
     }
 
     /**
+     * Returns the predicate selecting users that group operations may add or remove: SCIM-managed
+     * users the group scope lets join, e.g. members of the organization.
+     *
+     * <p>Only writes pay for the scope check. Keycloak drops a user from the organization's groups
+     * when the user leaves the organization, so responses list members without it.
+     *
+     * @param scimContext SCIM context
+     * @return predicate that is true for users that may be added or removed
+     */
+    private Predicate<UserModel> getAssignableUserPredicate(ScimContext scimContext) {
+        return getManagedUserPredicate(scimContext).and(scimContext.getGroupScope()::canBeMember);
+    }
+
+    /**
+     * Renames a group, refusing a name a sibling group already has.
+     *
+     * <p>Keycloak only detects the duplicate when the transaction commits, after the SCIM response
+     * has been built, so the check runs before the rename.
+     *
+     * @param scimContext SCIM context
+     * @param group group to rename
+     * @param displayName new name
+     * @throws DuplicateGroupName when a sibling group already has the name
+     */
+    private void rename(ScimContext scimContext, GroupModel group, String displayName) throws DuplicateGroupName {
+        boolean nameTaken = scimContext.getGroupScope().getGroupsByNameStream(displayName)
+            .anyMatch(other -> !other.getId().equals(group.getId())
+                && displayName.equals(other.getName())
+                && Objects.equals(other.getParentId(), group.getParentId()));
+
+        if (nameTaken) {
+            throw new DuplicateGroupName(displayName);
+        }
+
+        group.setName(displayName);
+    }
+
+    /**
      * Dispatches group create event
      *
      * @param scimContext SCIM context
@@ -598,8 +692,8 @@ public class GroupsController extends AbstractController {
         adminEventController.sendAdminEvent(
                 scimContext,
                 OperationType.CREATE,
-                ResourceType.GROUP,
-                "groups/" + group.getId(),
+                scimContext.getGroupScope().getGroupResourceType(),
+                scimContext.getGroupScope().getGroupResourcePath(group),
                 groupRepresentation
         );
     }
@@ -617,8 +711,8 @@ public class GroupsController extends AbstractController {
         adminEventController.sendAdminEvent(
                 scimContext,
                 OperationType.DELETE,
-                ResourceType.GROUP,
-                "groups/" + group.getId(),
+                scimContext.getGroupScope().getGroupResourceType(),
+                scimContext.getGroupScope().getGroupResourcePath(group),
                 null
         );
     }
@@ -640,8 +734,8 @@ public class GroupsController extends AbstractController {
         adminEventController.sendAdminEvent(
                 scimContext,
                 OperationType.CREATE,
-                ResourceType.GROUP_MEMBERSHIP,
-                "groups/" + group.getId() + "/members/" + user.getId(),
+                scimContext.getGroupScope().getGroupMembershipResourceType(),
+                scimContext.getGroupScope().getGroupResourcePath(group) + "/members/" + user.getId(),
                 groupRepresentation,
                  Map.of(
                          UserModel.USERNAME, user.getUsername(),
@@ -667,8 +761,8 @@ public class GroupsController extends AbstractController {
         adminEventController.sendAdminEvent(
                 scimContext,
                 OperationType.DELETE,
-                ResourceType.GROUP_MEMBERSHIP,
-                "groups/" + group.getId() + "/members/" + user.getId(),
+                scimContext.getGroupScope().getGroupMembershipResourceType(),
+                scimContext.getGroupScope().getGroupResourcePath(group) + "/members/" + user.getId(),
                 groupRepresentation,
                 Map.of(
                         UserModel.USERNAME, user.getUsername(),

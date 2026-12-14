@@ -26,6 +26,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -172,6 +173,32 @@ public class RealmGroupUpdateTestsIT extends AbstractInternalAuthRealmScimTest {
         } finally {
             deleteRealmUser(TestConsts.TEST_REALM, user.getId());
             deleteRealmGroup(TestConsts.TEST_REALM, group.getId());
+        }
+    }
+
+    @Test
+    void testRenameToSiblingNameConflicts() throws ApiException {
+        ScimClient scimClient = getAuthenticatedScimClient();
+        Group taken = createGroup(scimClient, "put-rename-taken");
+        Group renamed = createGroup(scimClient, "put-rename-source");
+
+        try {
+            Group update = new Group().schemas(List.of(GROUP_SCHEMA)).displayName("put-rename-taken");
+            ApiException putConflict = assertThrows(ApiException.class, () -> scimClient.updateGroup(renamed.getId(), update));
+            assertEquals(409, putConflict.getCode());
+            assertTrue(putConflict.getResponseBody().contains("\"scimType\":\"uniqueness\""), putConflict.getResponseBody());
+
+            PatchRequest patch = new PatchRequest()
+                .schemas(List.of("urn:ietf:params:scim:api:messages:2.0:PatchOp"))
+                .operations(List.of(new PatchRequestOperationsInner().op("replace").path("displayName").value("put-rename-taken")));
+            ApiException patchConflict = assertThrows(ApiException.class, () -> scimClient.patchGroup(renamed.getId(), patch));
+            assertEquals(409, patchConflict.getCode());
+            assertTrue(patchConflict.getResponseBody().contains("\"scimType\":\"uniqueness\""), patchConflict.getResponseBody());
+
+            assertEquals("put-rename-source", scimClient.findGroup(renamed.getId()).getDisplayName());
+        } finally {
+            deleteRealmGroup(TestConsts.TEST_REALM, taken.getId());
+            deleteRealmGroup(TestConsts.TEST_REALM, renamed.getId());
         }
     }
 

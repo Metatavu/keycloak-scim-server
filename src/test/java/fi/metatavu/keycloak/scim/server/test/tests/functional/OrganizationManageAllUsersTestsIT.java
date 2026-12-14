@@ -125,6 +125,43 @@ class OrganizationManageAllUsersTestsIT extends AbstractOrganizationScimTest {
     }
 
     @Test
+    void testDeleteNonMemberIsNotFoundByDefault() {
+        ScimClient scimClient = getAuthenticatedScimClient(TestConsts.ORGANIZATION_1_ID);
+        String outsiderId = createRealmUser(TestConsts.ORGANIZATIONS_REALM, "outsider-delete-default", "Outsider", "Delete");
+
+        try {
+            // Same answer as for an unknown id, so the endpoint does not reveal that the user exists in the realm
+            ApiException exception = assertThrows(ApiException.class, () -> scimClient.deleteUser(outsiderId));
+            ScimErrorAssertions.assertScimError(exception, 404, "User not found");
+
+            assertNotNull(findRealmUser(TestConsts.ORGANIZATIONS_REALM, outsiderId));
+        } finally {
+            deleteRealmUser(TestConsts.ORGANIZATIONS_REALM, outsiderId);
+        }
+    }
+
+    @Test
+    void testDeleteUserOfAnotherOrganizationIsNotFound() throws ApiException {
+        ScimClient organization1Client = getAuthenticatedScimClient(TestConsts.ORGANIZATION_1_ID);
+        ScimClient organization2Client = getAuthenticatedScimClient(TestConsts.ORGANIZATION_2_ID);
+        User otherOrganizationUser = createUser(organization2Client, "other-org-delete", "OtherOrg", "Delete");
+
+        try {
+            ApiException exception = assertThrows(ApiException.class, () -> organization1Client.deleteUser(otherOrganizationUser.getId()));
+            ScimErrorAssertions.assertScimError(exception, 404, "User not found");
+
+            setOrganizationAttribute(TestConsts.ORGANIZATIONS_REALM, TestConsts.ORGANIZATION_1_ID, MANAGE_ALL_USERS, "true");
+
+            exception = assertThrows(ApiException.class, () -> organization1Client.deleteUser(otherOrganizationUser.getId()));
+            ScimErrorAssertions.assertScimError(exception, 404, "User not found");
+
+            assertNotNull(findOrganizationMember(TestConsts.ORGANIZATIONS_REALM, TestConsts.ORGANIZATION_2_ID, otherOrganizationUser.getId()));
+        } finally {
+            deleteRealmUser(TestConsts.ORGANIZATIONS_REALM, otherOrganizationUser.getId());
+        }
+    }
+
+    @Test
     void testDeleteNonMemberIsNotFoundWhenEnabled() {
         ScimClient scimClient = getAuthenticatedScimClient(TestConsts.ORGANIZATION_1_ID);
         String outsiderId = createRealmUser(TestConsts.ORGANIZATIONS_REALM, "outsider-delete", "Outsider", "Delete");
@@ -134,7 +171,7 @@ class OrganizationManageAllUsersTestsIT extends AbstractOrganizationScimTest {
 
             // A realm user who is not a member of this organization stays out of reach
             ApiException exception = assertThrows(ApiException.class, () -> scimClient.deleteUser(outsiderId));
-            assertEquals(404, exception.getCode());
+            ScimErrorAssertions.assertScimError(exception, 404, "User not found");
 
             assertNotNull(findRealmUser(TestConsts.ORGANIZATIONS_REALM, outsiderId));
         } finally {

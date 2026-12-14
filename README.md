@@ -51,8 +51,9 @@ This project provides a **SCIM 2.0-compliant extension** for [Keycloak](https://
 
 ### Upgrading to 1.10.0
 
-1.10.0 adds one opt-in setting and group support on organization endpoints. The only change to
-existing behaviour concerns realm-level clients that addressed organization groups by id (see
+1.10.0 adds one opt-in setting and group support on organization endpoints. The only changes to
+existing behaviour concern realm-level clients that addressed organization groups by id, and the
+answer of an organization-level `DELETE /Users/{id}` for a user outside the organization (see
 below); otherwise no action is needed when upgrading.
 
 The new `SCIM_ADOPT_FEDERATED_USERS` setting (`scim.adopt.federated.users` on a realm) lets
@@ -68,6 +69,12 @@ Organization-level `/Groups` endpoints now manage Keycloak organization groups; 
 The realm-level `/Groups` endpoints now only work with realm groups. Organization groups, including the internal group
 Keycloak keeps for every organization, answer `404` on `GET`, `PUT`, `PATCH` and `DELETE` `/Groups/{id}`. Before, a
 realm-level SCIM client could read, rename or delete an organization group whose id it knew.
+
+On organization endpoints, `DELETE /Users/{id}` now answers `404 User not found` for a user that is not a member of
+the organization, the same as for an unknown id. Before, such a user answered `403` when it did not have the
+`scim-managed` role, which let an organization's SCIM client find out whether a user id existed elsewhere in the
+realm. Members of the organization that SCIM does not manage still answer `403`. The `404` of a delete now carries a
+SCIM error body.
 
 A `displayName` that a sibling group already uses answers `409 Conflict` with a SCIM Error body, on `POST /Groups` as
 well as on a rename through `PUT` or `PATCH /Groups/{id}`. Before, `POST` answered with Keycloak's own error format,
@@ -308,7 +315,11 @@ By default the SCIM API only works with users it created itself. Every user crea
 `scim-managed` realm role, and users without that role are hidden from `GET /Users` and rejected with `403` on
 `DELETE /Users/{id}`. Users that already existed in Keycloak, or that were created through the admin console, are
 therefore not listed and cannot be deleted through SCIM, and `GET`, `PUT` and `PATCH` on `/Users/{id}` answer `404`
-for them. In organization mode the user must also be a member of the organization.
+for them. In organization mode the user must also be a member of the organization: every `/Users/{id}` request,
+including `DELETE`, answers `404` for a user that is not a member.
+
+User names and emails are unique across the realm, so a create or update with a `userName` or email that is already
+taken answers `409` even when the other user belongs to a different organization or is not visible through SCIM.
 
 Set `SCIM_MANAGE_ALL_USERS` (or the `scim.manage.all.users` realm attribute) to `true` to let the SCIM client see and
 manage those users as well:
@@ -803,7 +814,8 @@ user that should be reachable through SCIM.
 This role-based filtering applies to:
 - `GET /Users`
 - `GET`, `PUT` and `PATCH` on `/Users/{id}` (users outside the scope answer `404`)
-- `DELETE /Users/{id}` (users SCIM does not manage answer `403`)
+- `DELETE /Users/{id}` (users SCIM does not manage answer `403`; on an organization endpoint, users that are not
+  members of the organization answer `404`)
 - group members in `/Groups` responses and membership changes through `/Groups`; on an organization endpoint, membership
   changes are further limited to members of the organization
 

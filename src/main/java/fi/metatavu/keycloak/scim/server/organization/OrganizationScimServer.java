@@ -207,10 +207,12 @@ public abstract class OrganizationScimServer extends AbstractScimServer<Organiza
         RealmModel realm = scimContext.getRealm();
         KeycloakSession session = scimContext.getSession();
 
+        // Membership is checked before the managed-user rule, and a non-member answers exactly like an
+        // unknown id, so an organization's SCIM client cannot probe which user ids exist elsewhere in the realm
         UserModel user = session.users().getUserById(realm, userId);
-        if (user == null) {
+        if (user == null || !scimContext.isMember(user)) {
             logger.warn(String.format("User not found: %s", userId));
-            return Response.status(Response.Status.NOT_FOUND).build();
+            return ScimErrors.notFound("User not found");
         }
 
         if (!ScimManagedUsers.isManaged(scimContext, user)) {

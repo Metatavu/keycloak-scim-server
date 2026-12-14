@@ -5,6 +5,7 @@ import fi.metatavu.keycloak.scim.server.test.ScimClient;
 import fi.metatavu.keycloak.scim.server.test.TestConsts;
 import fi.metatavu.keycloak.scim.server.test.client.ApiException;
 import fi.metatavu.keycloak.scim.server.test.client.model.User;
+import fi.metatavu.keycloak.scim.server.test.utils.ScimErrorAssertions;
 import jakarta.ws.rs.NotFoundException;
 import org.junit.jupiter.api.Test;
 import org.keycloak.events.admin.AdminEvent;
@@ -63,7 +64,7 @@ public class OrganizationUserDeleteTestsIT extends AbstractOrganizationScimTest 
                 scimClient.deleteUser(nonexistentId)
         );
 
-        assertEquals(404, exception.getCode());
+        ScimErrorAssertions.assertScimError(exception, 404, "User not found");
     }
 
     @Test

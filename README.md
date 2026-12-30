@@ -47,6 +47,11 @@ This project provides a **SCIM 2.0-compliant extension** for [Keycloak](https://
 | 1.9.2 | 26.8.x (tested: 26.8.2) | Stable |
 | 1.10.0 | 26.8.x (tested: 26.8.2) | In development |
 
+From 1.10.0 on, [keycloak-compatibility.json](keycloak-compatibility.json) lists every Keycloak version a plugin
+version has passed its tests on. The workflow *Keycloak compatibility* tests the latest release on each new Keycloak
+release and adds the version to the list. If the tests don't pass, it opens a pull request that builds against the new
+version, or an issue when that doesn't pass the tests either.
+
 > **Note:** Organization-level SCIM APIs require Keycloak **26+** with the Organizations feature enabled.
 
 ### Upgrading to 1.10.0
